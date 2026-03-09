@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>CUPHEAD II: DEVIL'S REVENGE - BETA V3.9.2 (VIDA CORREGIDA)</title>
+    <style>
+        body { margin: 0; background-color: #000; overflow: hidden; font-family: 'Arial Black', sans-serif; cursor: crosshair; }
+        canvas { display: block; margin: auto; background: #0a0000; border: 4px solid #600; }
+        #overlay {
+            position: absolute; width: 100%; height: 100%; 
+            background: radial-gradient(circle, #700 0%, #000 100%);
+            display: flex; flex-direction: column; align-items: center; justify-content: center; 
+            z-index: 200; transition: opacity 0.6s ease;
+        }
+        #gameTitle {
+            font-size: 90px; color: #fff; margin: 0; text-shadow: 0 10px 40px #f00;
+            animation: floatingTitle 3s ease-in-out infinite;
+        }
+        @keyframes floatingTitle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-25px); } }
+        .btn-start {
+            background: #f00; color: #fff; padding: 22px 85px; font-size: 28px; border: 4px solid #fff; 
+            cursor: pointer; font-weight: 900; clip-path: polygon(10% 0, 100% 0, 90% 100%, 0% 100%);
+            transition: 0.3s; margin-top: 50px; animation: pulseBtn 2s infinite;
+        }
+        .announcer { position: absolute; top: 40%; width: 100%; text-align: center; color: #fff; font-size: 80px; display: none; z-index: 100; pointer-events: none; }
+    </style>
+</head>
+<body>
+
+<div id="overlay">
+    <h1 id="gameTitle">CUPHEAD II</h1>
+    <h2 style="color: gold; margin-top: -15px; font-size: 20px; letter-spacing: 8px;">DEVIL'S REVENGE</h2>
+    <p style="color: white; font-size: 14px;">SWITCH & PC</p>
+    <button class="btn-start" onclick="startGame()">JUGAR</button>
+</div>
+
+<div id="wallopText" class="announcer">READY... <br> <span style="color: #f00;">WALLOP!</span></div>
+<div id="koText" class="announcer" style="color: gold;">KNOCKOUT!</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+canvas.width = 1000; canvas.height = 600;
+
+let gameState = "START", unlockedIdx = 0, currentBossIdx = 0, hue = 0, saveTimer = 0;
+let completedBosses = [], mx = 0, my = 0;
+const keys = {};
+
+const player = { 
+    x: 500, y: 300, w: 40, h: 40, speed: 7, hp: 3, 
+    bullets: [], supers: [], lastShoot: 0, invul: 0, dy: 0, jumping: false, 
+    mode: "PLATFORM", superCharge: 0, dashCooldown: 0, isDashing: 0
+};
+
+const bossesData = Array.from({length: 16}, (_, i) => ({
+    id: i,
+    name: ["SKULL CAPTAIN", "MECHA EYE (AIRE)", "ROOT PACK", "GOOPY", "SAND WORM", "DJIMMI (AIRE)", "PHARAOH", "SCARAB", "NEON JELLY (AIRE)", "SHADOW", "CYBER", "METAL GEAR", "KING DICE", "DEVIL GUARD", "DARK MIRROR", "VERSO FINAL"][i],
+    hp: 800 + (i * 400), maxHp: 800 + (i * 400),
+    tx: 150 + (i % 4) * 200, ty: 100 + Math.floor(i / 4) * 120,
+    color: `hsl(${(i * 50) % 360}, 70%, 50%)`,
+    isAir: [1, 5, 8, 15].includes(i)
+}));
+
+let activeBoss = null;
+
+window.addEventListener("keydown", e => keys[e.code] = true);
+window.addEventListener("keyup", e => keys[e.code] = false);
+window.addEventListener("mousemove", e => { const r = canvas.getBoundingClientRect(); mx = e.clientX - r.left; my = e.clientY - r.top; });
+window.addEventListener("mousedown", () => keys["Mouse0"] = true);
+window.addEventListener("mouseup", () => keys["Mouse0"] = false);
+
+function handleGamepad() {
+    const gps = navigator.getGamepads();
+    const gp = gps[0];
+    if (gp) {
+        keys["KeyA"] = gp.axes[0] < -0.5 || gp.buttons[14].pressed;
+        keys["KeyD"] = gp.axes[0] > 0.5 || gp.buttons[15].pressed;
+        keys["KeyW"] = gp.axes[1] < -0.5 || gp.buttons[12].pressed;
+        keys["KeyS"] = gp.axes[1] > 0.5 || gp.buttons[13].pressed;
+        keys["Space"] = gp.buttons[1].pressed;
+        keys["KeyE"] = gp.buttons[2].pressed;
+        keys["KeyQ"] = gp.buttons[3].pressed;
+        keys["ShiftLeft"] = gp.buttons[5].pressed || gp.buttons[7].pressed;
+        if (gp.buttons[9].pressed && gameState === "START") startGame();
+        if (gp.buttons[9].pressed && gameState === "MAP") keys["Enter"] = true;
+    }
+}
+
+function triggerSaveNotice() {
+    saveTimer = 120;
+    localStorage.setItem('cuphead_progress', JSON.stringify({unlocked: unlockedIdx, completed: completedBosses}));
+}
+
+function startGame() {
+    const saved = localStorage.getItem('cuphead_progress');
+    if(saved) {
+        const data = JSON.parse(saved);
+        unlockedIdx = data.unlocked;
+        completedBosses = data.completed;
+    }
+    document.getElementById("overlay").style.opacity = "0";
+    setTimeout(() => { document.getElementById("overlay").style.display = "none"; gameState = "MAP"; requestAnimationFrame(gameLoop); }, 600);
+}
+
+function startBattle(idx) {
+    currentBossIdx = idx;
+    gameState = "ANIMATION";
+    activeBoss = JSON.parse(JSON.stringify(bossesData[idx]));
+    activeBoss.x = 750; activeBoss.y = 150; activeBoss.w = 180; activeBoss.h = 250;
+    activeBoss.projectiles = []; activeBoss.lastShoot = 0; activeBoss.phase = 1;
+    player.mode = activeBoss.isAir ? "PLANE" : "PLATFORM";
+    player.x = 100; player.y = 400; player.hp = 3; player.invul = 0; 
+    player.bullets = []; player.supers = []; player.superCharge = 0;
+    document.getElementById("wallopText").style.display = "block";
+    setTimeout(() => { document.getElementById("wallopText").style.display = "none"; gameState = "BATTLE"; }, 1200);
+}
+
+function drawPlayer(x, y, h, mode, isDashing) {
+    let rgb = `hsl(${h}, 100%, 50%)`;
+    ctx.globalAlpha = isDashing > 0 ? 0.4 : 1.0;
+    if (mode === "PLANE") {
+        ctx.fillStyle = "#f00"; ctx.fillRect(x+5, y+20, 35, 15);
+        ctx.fillStyle = "#fff"; ctx.fillRect(x+15, y+15, 10, 5);
+    } else {
+        ctx.fillStyle = rgb; ctx.fillRect(x, y, 40, 40);
+    }
+    ctx.globalAlpha = 1.0;
+}
+
+function gameLoop() {
+    handleGamepad();
+    hue = (hue + 2) % 360;
+    let rgb = `hsl(${hue}, 100%, 50%)`;
+    ctx.fillStyle = "#080000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (gameState === "MAP") {
+        if (keys["KeyW"]) player.y -= player.speed; if (keys["KeyS"]) player.y += player.speed;
+        if (keys["KeyA"]) player.x -= player.speed; if (keys["KeyD"]) player.x += player.speed;
+        bossesData.forEach((b, i) => {
+            let open = i <= unlockedIdx;
+            ctx.fillStyle = open ? (completedBosses.includes(i) ? "#0f0" : rgb) : "#222";
+            ctx.beginPath(); ctx.arc(b.tx, b.ty, 20, 0, 7); ctx.fill();
+            if (open && Math.hypot(player.x - b.tx, player.y - b.ty) < 30 && (keys["Enter"] || keys["Space"])) startBattle(i);
+        });
+        ctx.fillStyle = rgb; ctx.fillRect(player.x, player.y, 40, 40);
+    } 
+
+    else if (gameState === "BATTLE") {
+        if (player.invul > 0) player.invul--;
+        if (player.dashCooldown > 0) player.dashCooldown--;
+        if (player.isDashing > 0) player.isDashing--;
+
+        let currentSpeed = player.isDashing > 0 ? player.speed * 2.5 : player.speed;
+        if (keys["ShiftLeft"] && player.dashCooldown === 0) { player.isDashing = 10; player.dashCooldown = 45; }
+
+        if (player.mode === "PLANE") {
+            if (keys["KeyW"]) player.y -= currentSpeed; if (keys["KeyS"]) player.y += currentSpeed;
+            if (keys["KeyA"]) player.x -= currentSpeed; if (keys["KeyD"]) player.x += currentSpeed;
+        } else {
+            if (keys["KeyA"]) player.x -= currentSpeed; if (keys["KeyD"]) player.x += currentSpeed;
+            if (keys["Space"] && !player.jumping) { player.dy = -16; player.jumping = true; }
+            player.y += player.dy; player.dy += 0.8;
+            if (player.y > 450) { player.y = 450; player.dy = 0; player.jumping = false; }
+        }
+
+        if (keys["KeyQ"] && player.superCharge >= 100) {
+            player.supers.push({ x: player.x, y: player.y - 40, w: 150, h: 120, vx: 10 });
+            player.superCharge = 0;
+        }
+
+        if ((keys["KeyE"] || keys["Mouse0"]) && Date.now() - player.lastShoot > 180) {
+            let ang = Math.atan2(my - (player.y+20), mx - (player.x+20));
+            player.bullets.push({ x: player.x+20, y: player.y+20, vx: Math.cos(ang)*15, vy: Math.sin(ang)*15, h: hue });
+            if (player.superCharge < 100) player.superCharge += 8;
+            player.lastShoot = Date.now();
+        }
+
+        // --- HUD VISIBLE (BARRA DE JEFE) ---
+        ctx.fillStyle = "#333"; ctx.fillRect(50, 20, 900, 25); // Fondo barra
+        ctx.fillStyle = "red"; ctx.fillRect(50, 20, 900 * (activeBoss.hp/activeBoss.maxHp), 25);
+        ctx.strokeStyle = "white"; ctx.lineWidth = 2; ctx.strokeRect(50, 20, 900, 25);
+        
+        // --- HUD VISIBLE (PLAYER HP Y SUPER) ---
+        ctx.fillStyle = "#222"; ctx.fillRect(50, 55, 250, 15); // Fondo barra super
+        ctx.fillStyle = player.superCharge >= 100 ? rgb : "orange"; ctx.fillRect(50, 55, player.superCharge * 2.5, 15);
+        
+        ctx.fillStyle = "white";
+        ctx.font = "bold 24px Arial";
+        ctx.textAlign = "left";
+        ctx.shadowColor = "black"; ctx.shadowBlur = 4;
+        ctx.fillText("HP: " + player.hp, 50, 100);
+        ctx.shadowBlur = 0;
+
+        ctx.fillStyle = (activeBoss.hp < activeBoss.maxHp * 0.5) ? rgb : activeBoss.color;
+        ctx.fillRect(activeBoss.x, activeBoss.y + Math.sin(Date.now()/400)*40, activeBoss.w, activeBoss.h);
+
+        player.supers.forEach((s, si) => {
+            s.x += s.vx;
+            let grad = ctx.createRadialGradient(s.x+75, s.y+60, 10, s.x+75, s.y+60, 75);
+            grad.addColorStop(0, "white"); grad.addColorStop(0.5, "orange"); grad.addColorStop(1, "transparent");
+            ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(s.x+75, s.y+60, 75, 0, 7); ctx.fill();
+            if (s.x + 150 > activeBoss.x && s.x < activeBoss.x + activeBoss.w) {
+                activeBoss.hp -= 15;
+            }
+            if (s.x > 1100) player.supers.splice(si, 1);
+        });
+
+        // ATAQUES NIVEL MEDIO
+        let cooldown = activeBoss.id >= 3 ? 650 : 850;
+        if (Date.now() - activeBoss.lastShoot > cooldown) {
+            if (activeBoss.id >= 3 && activeBoss.id < 8) {
+                activeBoss.projectiles.push({ x: activeBoss.x, y: activeBoss.y+80, vx: -11, vy: -2 });
+                activeBoss.projectiles.push({ x: activeBoss.x, y: activeBoss.y+170, vx: -11, vy: 2 });
+            } else if (activeBoss.id >= 8) {
+                activeBoss.projectiles.push({ x: activeBoss.x, y: activeBoss.y+125, vx: -14, vy: 0 });
+            } else {
+                activeBoss.projectiles.push({ x: activeBoss.x, y: activeBoss.y+125, vx: -9, vy: 0 });
+            }
+            activeBoss.lastShoot = Date.now();
+        }
+
+        activeBoss.projectiles.forEach((p, i) => {
+            p.x += p.vx; p.y += (p.vy || 0);
+            ctx.fillStyle = "white"; ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, 7); ctx.fill();
+            if (player.invul <= 0 && player.isDashing === 0 && Math.hypot(p.x - (player.x+20), p.y - (player.y+20)) < 25) { player.hp--; player.invul = 60; }
+            if (p.x < -50) activeBoss.projectiles.splice(i, 1);
+        });
+
+        player.bullets.forEach((b, i) => {
+            b.x += b.vx; b.y += b.vy;
+            ctx.fillStyle = `hsl(${b.h}, 100%, 50%)`; ctx.beginPath(); ctx.arc(b.x, b.y, 8, 0, 7); ctx.fill();
+            if (b.x > activeBoss.x && b.x < activeBoss.x+activeBoss.w) { activeBoss.hp -= 5; player.bullets.splice(i,1); }
+        });
+
+        if (player.hp <= 0) location.reload();
+        if (activeBoss.hp <= 0) {
+            gameState = "KO"; 
+            if (!completedBosses.includes(currentBossIdx)) completedBosses.push(currentBossIdx);
+            if (currentBossIdx === unlockedIdx && unlockedIdx < 15) unlockedIdx++;
+            triggerSaveNotice();
+            document.getElementById("koText").style.display = "block";
+            setTimeout(() => { document.getElementById("koText").style.display = "none"; gameState = "MAP"; }, 1500);
+        }
+        if (player.invul % 6 < 3) drawPlayer(player.x, player.y, hue, player.mode, player.isDashing);
+    }
+    
+    if (saveTimer > 0) {
+        saveTimer--; ctx.fillStyle = "gold"; ctx.font = "bold 16px Arial"; ctx.textAlign = "right";
+        ctx.fillText("💾 PROGRESO GUARDADO", 980, 580);
+    }
+    requestAnimationFrame(gameLoop);
+}
+</script>
+</body>
+</html>
